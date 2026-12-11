@@ -1,5 +1,7 @@
 
 import { trophies, grades, groups, sets, tasks, goals, links } from './trophies.js';
+import { createSync } from './sync.js';
+import { inferredChapter, rankRemaining } from './guide.js';
 import { icon, mountIcons, medal } from './icons.js';
 import { pages, stages, home, base, reading, structuredData } from './site.js';
 
@@ -9,7 +11,7 @@ const all=s=>Array.from(document.querySelectorAll(s));
 const dialog=$('#modal'), search=$('#query'), mainList=$('#rows');
 const localKey="grand-theft-auto-vi.platinum.v1";
 const today=()=>{let d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
-const fmtDate=d=>new Date(d+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+const fmtDate=d=>d==='unknown'?'Date unknown':new Date(d+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
 const fresh=()=>({version:1,dates:{},notes:{},counts:{},pins:[],spoilers:false});
 let page=document.documentElement.dataset.view, state=fresh(), status='all', grade='', category='', order='psn', asc=true, remainingOnly=false, saved=true;
 let pendingImport, toastTimer, undo, revealed=new Set(), detailId=null, corrupt=false;
@@ -24,7 +26,7 @@ function validate(raw){
   for(const [key,map] of [['notes',raw.notes],['dates',raw.dates]]){
     for(const [id,value] of Object.entries(map)){
       assert(String(+id)===id&&isId(+id));
-      if(key==='dates') assert(+id>0&&isDate(value));
+      if(key==='dates') assert(+id>0&&(isDate(value)||value==='unknown'));
       else assert(typeof value==='string'&&value.length<=4000);
       clean[key][id]=value;
     }
@@ -62,10 +64,34 @@ function toast(msg,revert){
   box.hidden=false;toastTimer=setTimeout(closeToast,4200);
 }
 function closeToast(){$('#toast').hidden=true;undo=null;clearTimeout(toastTimer)}
-const complete=()=>Object.keys(state.dates).length===54;
-const earned=id=>id===0?complete():Boolean(state.dates[id]);
-const dateOf=id=>id===0?(complete()?Object.values(state.dates).sort().at(-1):''):state.dates[id]||'';
-const total=()=>complete()?55:Object.keys(state.dates).length;
+const sync = createSync({
+  popup,dialog,toast,manual:()=>state,
+  isEditing:()=>Boolean(document.activeElement?.matches('input,textarea,select')),
+  snapshotChanged:()=>{
+    closeToast();
+    render();
+    return complete();
+  }
+});
+const synced=id=>sync.current()?.dates[id];
+function allDates(){
+  const dates={...state.dates};
+  for(const [id,date] of Object.entries(sync.current()?.dates||{})){
+    if(!dates[id]||date!=='unknown')dates[id]=date;
+  }
+  return dates;
+}
+const complete=()=>Object.keys(allDates()).length===54;
+const earned=id=>id===0?complete():Boolean(state.dates[id]||synced(id));
+function dateOf(id){
+  if(id===0){
+    if(!complete())return '';
+    const dates=Object.values(allDates());
+    return dates.includes('unknown')?'unknown':dates.sort().at(-1);
+  }
+  return synced(id)==='unknown'?(state.dates[id]||'unknown'):synced(id)||state.dates[id]||'';
+}
+const total=()=>complete()?55:Object.keys(allDates()).length;
 // A confirmed trophy implies a lower bound, without overwriting manual progress.
 const linked=new Map(trophies.filter(t=>t.key).map(t=>[t.key,t]));
 const checklistKeys=new Set(tasks.map(([key])=>key));
@@ -73,7 +99,7 @@ function floorFor(key){
   if(earned(13)&&checklistKeys.has(key))return goals[key];
   if(key==='story'&&earned(6))return 1;
   const t=linked.get(key);
-  return t&&earned(t.id)?t.goal:0;
+  return Math.max(t&&earned(t.id)?t.goal:0,sync.current()?.counts[key]||0);
 }
 const tally=key=>Math.max(state.counts[key]||0,floorFor(key));
 const pinned=id=>state.pins.includes(id);
@@ -100,9 +126,10 @@ function setStatus(){
     `<button data-status="${key}" aria-pressed="${status===key}" ${key==='pins'?'aria-label="Bookmarked trophies, '+n+'" title="Bookmarks"':''}>${key==='pins'?icon('bookmark',16):''}${label}<span>${n}</span></button>`).join('');
 }
 const gradeLabel=g=>`<span class="grade g${g}">${medal(g,20)}${grades[g]}</span>`;
-const sortLabels={psn:'PS5 order',name:'Trophy name',grade:'Grade',category:'Category',rarity:'Rarity',date:'Date earned'};
+const sortLabels={easy:'Easiest first',psn:'PS5 order',name:'Trophy name',grade:'Grade',category:'Category',rarity:'Rarity',date:'Date earned'};
 function matching(){
   const q=search.value.trim().toLowerCase().replace(/[‘’]/g,"'");
+  const ranks=order==='easy'?new Map(guideEntries('easy').map(({t},i)=>[t.id,i])):null;
   return trophies.filter(t=>{
     if(scope && (t.id===0||scope==='cleanup'&&(t.id===13||t.category==='Story')))return false;
     if(status==='locked' && earned(t.id) || status==='earned' && !earned(t.id)||status==='pins'&&!pinned(t.id))return false;
@@ -111,6 +138,7 @@ function matching(){
     const text=[titleOf(t),t.category,grades[t.grade],hidden(t)?'':[t.objective,state.notes[t.id]].join(' ')].join(' ');
     return text.toLowerCase().replace(/[‘’]/g,"'").includes(q);
   }).sort((a,b)=>{
+    if(ranks)return (ranks.get(a.id)??(a.id?101:100))-(ranks.get(b.id)??(b.id?101:100));
     const value=t=>order==='psn'?t.id:order==='name'?titleOf(t):order==='date'?dateOf(t.id):t[order];
     let x=value(a),y=value(b);
     if(order==='date'&&(!x||!y))return Number(!x)-Number(!y)||a.id-b.id;
@@ -121,14 +149,14 @@ function row(t){
   const {id,grade:g,rarity,key,goal}=t;
   const done=earned(id),mask=hidden(t),name=titleOf(t),value=id===13?taskCount():tally(key),max=id===13?35:goal;
   const label=escaped(name);
-  const btnLabel=id===0?'View platinum requirements':`${done?'Unmark':'Mark earned'} ${label}`;
+  const btnLabel=synced(id)?'Synced from PSRay · '+label:id===0?'View platinum requirements':`${done?'Unmark':'Mark earned'} ${label}`;
   const count=value&&!done&&!mask?`<span class="mini">${fmt(key,Math.min(value,max))} / ${fmt(key,max)}</span>`:'';
   return `<div class="row row-grid${done?' done':''}" role="listitem" data-item="${id}">
-    <button class="mark" ${id===0?`data-detail="0"`:`data-toggle="${id}" aria-pressed="${done}"`} aria-label="${btnLabel}" title="${btnLabel}">${id===0&&!done?icon('lock',20):`<span class="box">${icon('check',16)}</span>`}</button>
+    <button class="mark" ${id===0||synced(id)?`data-detail="${id}"`:`data-toggle="${id}" aria-pressed="${done}"`} aria-label="${btnLabel}" title="${btnLabel}">${id===0&&!done?icon('lock',20):`<span class="box">${icon('check',16)}</span>`}</button>
     <button class="identity" data-detail="${id}" title="${mask?'Reveal this trophy':'Details, progress and notes'}">
       ${mask?`<span class="cover hidden-art">${icon('eyeoff',21)}</span>`:`<img class="cover" loading="lazy" width="52" height="52" src="${badges[id]}" alt="">`}
       <span class="copy">
-        <span class="t-name">${label}${state.notes[id]&&!mask?icon('note',14):''}${count}</span>
+        <span class="t-name">${label}${synced(id)?'<span class="sync-badge" title="Synced from PSRay">'+icon('cloud',15)+'</span>':''}${state.notes[id]&&!mask?icon('note',14):''}${count}</span>
         <span class="objective">${mask?'Open to reveal this trophy.':escaped(t.objective)}</span>
         <span class="mobile-grade">${gradeLabel(g)}${done?' · '+fmtDate(dateOf(id)):''}</span>
       </span>
@@ -140,9 +168,10 @@ function row(t){
   </div>`;
 }
 function renderRows(){
+  renderNext();
   setStatus();
   const list=matching();
-  const filters=[scope&&['scope',scope==='cleanup'?'Side objectives':'Required for platinum'],grade!==''&&['grade',grades[+grade]],category&&['category',category],order!=='psn'&&['sort',sortLabels[order]+(asc?' ↑':' ↓')]].filter(Boolean);
+  const filters=[scope&&['scope',scope==='cleanup'?'Side objectives':'Required for platinum'],grade!==''&&['grade',grades[+grade]],category&&['category',category],order!=='psn'&&['sort',sortLabels[order]+(order==='easy'?'':asc?' ↑':' ↓')]].filter(Boolean);
   $('#nfilters').hidden=!filters.some(([k])=>k==='grade'||k==='category');
   $('#nfilters').textContent=filters.filter(([k])=>k==='grade'||k==='category').length;
   $('#applied').hidden=!filters.length;
@@ -193,7 +222,7 @@ window.addEventListener('popstate',()=>{
   if(name)go(name,false);
 });
 function toggleTrophy(id){
-  if(id===0)return;
+  if(id===0||synced(id))return;
   const before=state.dates[id];
   const previous=total();
   if(before)delete state.dates[id];
@@ -260,12 +289,14 @@ function showDetails(id){
   popup(`${gradeLabel(t.grade)}<span class="dot">·</span>${t.category}`,
   `<div class="detail-title"><img class="cover" alt="" src="${badges[id]}"><div><h3>${escaped(t.name)}</h3><p>${escaped(t.objective)}</p></div></div>
   <div class="tip">${escaped(t.tip)}</div>
+  ${!date&&id?detailEffort(id):''}
+  ${id===13&&sync.current()?.gamePercent&&!date?`<p class="game-progress">PSRay reports ${sync.current().gamePercent}% in-game completion.</p>`:''}
   ${progressDetail(t)}
-  <div class="detail-meta"><span>${icon('diamond',16)} ${t.rarity.toFixed(2)}% earned on Exophase</span>${date?id===0?`<span>${fmtDate(date)}</span>`:`<label>Earned <input type="date" max="${today()}" data-date="${id}" value="${date}"></label>`:''}</div>
+  <div class="detail-meta"><span>${icon('diamond',16)} ${t.rarity.toFixed(2)}% earned on Exophase</span>${date?id===0||synced(id)?`<span>${fmtDate(date)}</span>`:`<label>Earned <input type="date" max="${today()}" data-date="${id}" value="${date==='unknown'?'':date}"></label>`:''}</div>
   <label class="notes">Notes<textarea placeholder="Where you left off, what to try next…" rows="3" data-note="${id}" maxlength="4000">${escaped(state.notes[id]||'')}</textarea></label>
   <div class="actions">
   <button class="outline pin square" data-pin="${id}" aria-label="Bookmark trophy" title="Bookmark trophy" aria-pressed="${pinned(id)}">${icon('bookmark',20)}</button>
-  ${id===0?`<button class="primary" data-action="close">${complete()?'Platinum unlocked':'Got it'}</button>`:`<button class="${date?'outline':'primary'}" data-toggle="${id}">${icon(date?'x':'check')}${date?'Mark as locked':'Mark as earned'}</button>`}</div>`,'details');
+  ${synced(id)?`<button class="outline" data-action="sync">${icon('cloud')}Synced from PSRay</button>`:id===0?`<button class="primary" data-action="close">${complete()?'Platinum unlocked':'Got it'}</button>`:`<button class="${date?'outline':'primary'}" data-toggle="${id}">${icon(date?'x':'check')}${date?'Mark as locked':'Mark as earned'}</button>`}</div>`,'details');
 }
 function showWin(last){
   popup('Platinum unlocked',`<div class="victory"><img src="${badges[0]}" alt=""><h3>Vice Got a Price!</h3>
@@ -286,7 +317,7 @@ function renderChecklist(){
   const done=taskCount(),ready=done===tasks.length;
   $('#checklist').innerHTML=`<div class="section-head">
     <div><h2>A Long Road <span>${done} / 35</span></h2>
-    <p>${earned(13)?'Your gold confirms all 35 goals. Mark A Long Road as locked to return to your earlier totals.':'Match your totals in Progress → Stats → 100% Completion. Earned trophies set minimum counts.'}</p></div>
+    <p>${synced(13)?'Your synced gold confirms all 35 goals.':earned(13)?'Your gold confirms all 35 goals. Mark A Long Road as locked to return to your earlier totals.':'Match your totals in Progress → Stats → 100% Completion. Trophy unlocks and synced progress set minimum counts.'}</p></div>
     <button class="${ready&&!earned(13)?'primary':'outline'}" data-detail="13">${medal(1,21)} ${earned(13)?'Gold earned':ready?'Confirm gold':'View trophy'}</button></div>
     <div class="checklist-top"><span>${done===35?'All goals met':(35-done)+' goals remaining'}</span><label class="switch"><input type="checkbox" id="remaining" ${remainingOnly?'checked':''}>Hide completed</label></div>
     ${sets.map(([label,list],i)=>{
@@ -305,16 +336,120 @@ function setCount(key,raw){
   if(page==='roadmap')renderRoadmap();
   if(dialog.open&&detailId!==null&&$('#detail-progress'))$('#detail-progress').outerHTML=progressDetail(trophies[detailId]);
 }
+let chapterChoice=0, guideMode='easy';
+function guideEntries(mode=guideMode){
+  return rankRemaining(trophies,{
+    earned, tally, completedGoals:taskCount(), chapter:chapterChoice, mode,
+    gamePercent:sync.current()?.gamePercent || 0
+  });
+}
+function detailEffort(id){
+  const entry=guideEntries().find(e=>e.t.id===id);
+  if(!entry)return '';
+  return `<div class="effort-line"><b>${entry.diff}</b><span>${entry.duration}</span>${entry.stage?`<span>${entry.stage}</span>`:''}</div>`;
+}
+function renderNext(){
+  const e=guideEntries()[0];
+  const title=e?escaped(titleOf(e.t)):'All trophies earned';
+  $('#next-up').innerHTML=`<button class="next-strip" data-action="guide">
+    ${icon(e?'map':'verified',17)}<b>${e?'Up next':'Complete'}</b>
+    <strong>${title}</strong>${e&&!hidden(e.t)?`<span class="strip-hint">${e.met?'Check unlock':e.diff+' · '+e.duration}</span>`:''}
+    <span class="guide-link">My guide ${icon('arrow',16)}</span>
+  </button>`;
+}
+function chapterName(n){return n===6?'Postgame':'Chapter '+n}
+function showReason(entry){
+  if(hidden(entry.t))return 'Reveal this trophy to see the next step.';
+  if(entry.met)return entry.why;
+  if(entry.t.id===13 && sync.current()?.gamePercent)return entry.why;
+  if(entry.n)return entry.why;
+  return entry.stage?entry.stage:entry.duration;
+}
+function guideEntry(entry,position){
+  const {t,diff,n,max}=entry;
+  const masked=hidden(t), title=escaped(titleOf(t)), id=t.id;
+  return `<div class="guide-entry" role="listitem" data-item="${id}">
+    <span class="rank">${String(position).padStart(2,'0')}</span>
+    <button class="identity" data-detail="${id}">
+      ${masked?`<span class="cover hidden-art">${icon('eyeoff',20)}</span>`:`<img class="cover" loading="lazy" src="${badges[id]}" alt="">`}
+      <span class="copy">
+        <span class="t-name">${title}${!masked&&n?`<span class="mini">${fmt(t.key,n)} / ${fmt(t.key,max)}</span>`:''}</span>
+        <span class="objective">${masked?'Open to reveal the objective.':escaped(t.objective)}</span>
+        <span class="effort-mobile">${masked?'Hidden':diff+' · '+escaped(showReason(entry))}</span>
+      </span>
+    </button>
+    <div class="guide-effort">${masked?'Hidden':`<b class="level level-${entry.skill}">${diff}</b><small>${escaped(showReason(entry))}</small>`}</div>
+    <button class="pin iconbutton" data-pin="${id}" aria-pressed="${pinned(id)}" aria-label="Bookmark ${title}">${icon('bookmark',18)}</button>
+    <button class="more iconbutton" data-detail="${id}" aria-label="Guide for ${title}">${icon('chevron',18)}</button>
+  </div>`;
+}
+function nextChecklistTask(){
+  const remaining=tasks.filter(([key,,goal])=>tally(key)<goal);
+  remaining.sort(([a,,aGoal],[b,,bGoal])=>tally(b)/bGoal-tally(a)/aGoal);
+  const task=remaining[0];
+  if(!task)return '';
+  const [k,name,goal]=task;
+  return `<button data-goal="${k}" class="link">Next goal · ${escaped(name)} (${fmt(k,tally(k))}/${fmt(k,goal)}) ${icon('arrow',14)}</button>`;
+}
+function guideMarkup(){
+  const list=guideEntries(), first=list[0];
+  if(!first)return `<section class="focus-card finished">${medal(0,56)}<div><h2>Platinum unlocked</h2><p>All 54 requirements are complete. Back up your progress to keep your unlock history.</p></div><button data-action="export" class="outline">${icon('download')}Export backup</button></section>`;
+  const {t,diff,duration,why}=first;
+  const masked=hidden(t), id=t.id;
+  const inferred=inferredChapter(earned);
+  const waiting=list.slice(1).findIndex(e=>e.tier===4);
+  return `<div class="guide-head">
+    <div><h2>Your next trophy</h2><p>${list.length} of 54 left for platinum</p></div>
+    <div class="guide-controls">
+      <label>Story progress<select id="chapter-select" aria-label="Story progress">
+        ${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${chapterChoice===n?'selected':''}>${n?chapterName(n):'Auto · '+chapterName(inferred)}</option>`).join('')}
+      </select></label>
+      <label>Prioritize<select id="guide-sort" aria-label="Prioritize">
+        <option value="easy" ${guideMode==='easy'?'selected':''}>Easiest first</option>
+        <option value="closest" ${guideMode==='closest'?'selected':''}>Closest first</option>
+      </select></label>
+    </div>
+  </div>
+  <section class="focus-card">
+    ${masked?`<span class="cover hidden-art">${icon('eyeoff',25)}</span>`:`<img class="cover" src="${badges[id]}" alt="">`}
+    <div class="focus-title">
+      <span class="focus-grade">${gradeLabel(t.grade)} ${masked?'':`<span>${diff}</span><span>${duration}</span>`}</span>
+      <h3>${escaped(titleOf(t))}</h3>
+    </div>
+    <div class="focus-body">
+      ${masked?'<p>Spoilers are hidden. Reveal this trophy to see the objective and guide.</p>':`<b>${escaped(t.objective)}</b>
+      <p>${escaped(t.tip)}</p>
+      <div class="focus-reason">${icon('info',15)}${escaped(why)}</div>
+      ${first.n?bar(Math.min(100,first.n/first.max*100)):''}
+      ${id===13?nextChecklistTask():''}`}
+    </div>
+    <div class="focus-buttons">
+      <button class="primary" data-detail="${id}">${masked?'Reveal trophy':'Open guide'} ${icon('arrow',16)}</button>
+      ${masked?'':`<button class="outline" data-toggle="${id}">${icon('check',16)}Mark earned</button>`}
+    </div>
+  </section>
+  <details class="method"><summary>How are these ranked?</summary>
+    <p>These are estimates. Easiest first weighs difficulty and the work left. Closest first favors the highest share completed. Both prioritize nearly finished counters and put later chapters last. More common trophies win ties.</p>
+    <p>Auto estimates your chapter from story unlocks. Change it for this session if you’re further along. Some activities may require a particular mission within a chapter.</p>
+  </details>
+  ${list.length>1?`<div class="guide-list" role="list" aria-label="Remaining trophies">
+    ${list.slice(1).map((item,i)=>
+      (i===waiting?'<h3 class="guide-divider">Plan for later</h3>':i===0?'<h3 class="guide-divider">Then work on</h3>':'')+guideEntry(item,i+2)
+    ).join('')}
+  </div>`:''}`;
+}
+
 function renderRoadmap(){
-  const list=state.pins.map(id=>trophies[id]);
-  $('#roadmap').innerHTML=`<div class="section-head"><div><h2>Platinum roadmap</h2><p>One single-player run. No online or DLC trophies required.</p></div><button class="outline" data-action="needed">${icon('lock',16)}${54-Math.min(54,total())} remaining</button></div>
+  const list=state.pins.filter(id=>!earned(id)&&id!==0).map(id=>trophies[id]);
+  $('#roadmap').innerHTML=`${guideMarkup()}<details class="overview"><summary>Full platinum roadmap</summary>
+    <div class="section-head"><div><h2>Three stages</h2><p>One single-player run. No online or DLC trophies required.</p></div><button class="outline" data-action="needed">${icon('lock',16)}${54-Math.min(54,total())} remaining</button></div>
     <div class="listbox routes">${stages.map(([name,test,copy,link,action],i)=>{
       const list=trophies.filter(test);
       const n=i===1?taskCount():list.filter(t=>earned(t.id)).length;
       const max=i===1?35:list.length;
       return `<div class="route"><span class="num">${n===max?icon('check',24):String(i+1).padStart(2,'0')}</span><div><h3>${name}</h3><p>${copy}</p><button class="link" data-route="${action}">${link} ${icon('arrow',16)}</button></div><div class="route-count">${n} / ${max} ${i===1?'goals':'trophies'}${bar(n*100/max)}</div></div>`;
     }).join('')}</div>
-    <div class="section-head"><div><h2>Saved for later <span>${list.length}</span></h2></div><button class="link" data-action="allpins">View saved ${icon('arrow',16)}</button></div>
+    </details><div class="section-head"><div><h2>Saved for later <span>${list.length}</span></h2></div><button class="link" data-action="allpins">View saved ${icon('arrow',16)}</button></div>
     <div class="listbox">${list.length?list.map(row).join(''):'<div class="empty">'+icon('bookmark',22)+'<p>Bookmark trophies to plan your next session.</p></div>'}</div>`;
 }
 function showFilters(){
@@ -326,13 +461,14 @@ function showFilters(){
   </form>`);
 }
 function showSorting(){
-  const choices=[['psn',true,'PS5 order'],['rarity',true,'Rarest first'],['rarity',false,'Most common first'],['grade',true,'Platinum to bronze'],['grade',false,'Bronze to platinum'],['name',true,'Name · A to Z'],['name',false,'Name · Z to A'],['category',true,'Category · A to Z'],['category',false,'Category · Z to A'],['date',false,'Recently earned']];
+  const choices=[['psn',true,'PS5 order'],['easy',true,'Easiest remaining first'],['rarity',true,'Rarest first'],['rarity',false,'Most common first'],['grade',true,'Platinum to bronze'],['grade',false,'Bronze to platinum'],['name',true,'Name · A to Z'],['name',false,'Name · Z to A'],['category',true,'Category · A to Z'],['category',false,'Category · Z to A'],['date',false,'Recently earned']];
   popup('Sort trophies',`<div class="menu">${choices.map(([key,up,title])=>`<button class="${order===key&&asc===up?'active':''}" data-order="${key}" data-up="${up}">${title}${order===key&&asc===up?icon('check'):''}</button>`).join('')}</div>`);
 }
 
 
 function showSettings(){
   popup('Settings & backups',`
+  <div class="setting"><button class="link" data-action="sync">${icon('ps',20)}${sync.current()?'Manage PSN sync':'Sync PSN trophies'} ${icon('arrow',16)}</button></div>
   <div class="setting"><label class="switch"><input type="checkbox" id="spoiler" ${state.spoilers?'checked':''}>Hide spoilers</label><p>Conceal the 28 secret trophies until you earn them or reveal them individually.</p></div>
   <div class="setting"><b>${saved?'Saved in this browser':corrupt?'Unreadable local save':'Session only'}</b>
   <p>${saved?'Progress stays in this browser. Export a backup before clearing your browser data or switching devices. You can import a backup from the offline tracker here.':corrupt?'The original data has been preserved. Restore a valid backup to replace it, or reset to start fresh.':'This view blocks local storage. Export a backup before you close it.'}</p>
@@ -343,7 +479,7 @@ function showSettings(){
 function help(){
   const link=(url,label)=>`<a target="_blank" rel="noopener noreferrer" href="${url}">${label} ↗</a>`;
   popup('How it works',`
-  <div class="setting"><b>Check off your PS5 unlocks</b><p>This is a manual tracker with no PSN connection. Use the box beside each earned trophy. Platinum follows the other 54 automatically. The percentage counts trophies equally.</p></div>
+  <div class="setting"><b>Check off your PS5 unlocks</b><p>Use Sync PSN to import public unlocks via PSRay, or tick trophies manually. Synced trophies stay checked while connected. Platinum follows the other 54 automatically. The percentage counts trophies equally.</p></div>
   <div class="setting"><b>Keep your place</b><p>Open a trophy for tips, notes, counters and dates. A bookmark adds it to Saved. Use / to search and Escape to close a panel.</p>
   <p>Shared totals carry over to the 100% checklist. Marking a trophy earned sets a minimum for related counters. Undo the unlock to see your own entries again. Reaching a number alone never confirms a PS5 unlock.</p></div>
   <div class="setting"><b>Sources</b><p>Names and a December 2026 snapshot of player unlock rates come from ${link(links.list,'Exophase')}. Rarity is the share of tracked players who earned each trophy. It is not live.</p>
@@ -352,7 +488,9 @@ function help(){
   <button class="outline full" data-action="settings">Settings & backups</button>`);
 }
 function download(){
-  const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));
+  const progress={...state,dates:allDates(),counts:{...state.counts}};
+  for(const [k,n] of Object.entries(sync.current()?.counts||{}))progress.counts[k]=Math.max(n,progress.counts[k]||0);
+  const url=URL.createObjectURL(new Blob([JSON.stringify(progress,null,2)],{type:'application/json'}));
   const a=document.createElement('a');a.href=url;a.download=`GTA-VI-backup-${today()}.json`;document.body.append(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
@@ -362,24 +500,26 @@ $('#file').addEventListener('change',async e=>{
     if(f.size>1500000)throw new Error('Too large');
     pendingImport=validate(JSON.parse(await f.text()));
     let n=Object.keys(pendingImport.dates).length;
-    popup('Restore backup?',`<p>This backup has ${n===54?55:n} trophies earned, ${pendingImport.pins.length} bookmarks and ${Object.keys(pendingImport.notes).length} notes. Restoring replaces your current progress and preferences.</p><div class="actions"><button class="outline" data-action="settings">Cancel</button><button class="primary" data-action="restore">Restore backup</button></div>`);
+    popup('Restore backup?',`<p>This backup has ${n===54?55:n} trophies earned, ${pendingImport.pins.length} bookmarks and ${Object.keys(pendingImport.notes).length} notes. Restoring disconnects PSRay and replaces your current progress and preferences.</p><div class="actions"><button class="outline" data-action="settings">Cancel</button><button class="primary" data-action="restore">Restore backup</button></div>`);
   }catch{
     pendingImport=null;
     popup('Backup not recognized','<p>Choose a JSON backup exported from this tracker. Your current progress is unchanged.</p><button class="outline full" data-action="settings">Back to settings</button>');
   }
 });
 function replaceData(next){
-  state=next;pendingImport=null;corrupt=false;revealed.clear();resetFilters();remainingOnly=false;save();go('trophies');
+  sync.forget();chapterChoice=0;guideMode='easy';state=next;pendingImport=null;corrupt=false;revealed.clear();resetFilters();remainingOnly=false;save();go('trophies');
 }
 function showRemaining(skipStory=false){
-  resetFilters();status='locked';scope=skipStory?'cleanup':'needed';go('trophies');
+  resetFilters();status='locked';order='easy';scope=skipStory?'cleanup':'needed';go('trophies');
 }
 let scope='';
 const actions={
+  sync:()=>sync.open(),
+  guide:()=>go('roadmap'),
   filters:showFilters,sorting:showSorting,settings:showSettings,help,export:download,
   import:()=>$('#file').click(),
   close:()=>dialog.close(),
-  reset:()=>popup('Reset progress?',`<p>This clears your trophy history, saved notes, checklist and bookmarks in this browser. Export a backup first if you want to keep them.</p><div class="actions"><button class="outline" data-action="settings">Cancel</button><button class="primary destructive" data-action="erase">Reset everything</button></div>`),
+  reset:()=>popup('Reset progress?',`<p>This disconnects PSRay and clears your trophy history, saved notes, checklist and bookmarks in this browser. Export a backup first if you want to keep them.</p><div class="actions"><button class="outline" data-action="settings">Cancel</button><button class="primary destructive" data-action="erase">Reset everything</button></div>`),
   erase:()=>{replaceData(fresh());toast('Progress reset')},
   restore:()=>{if(pendingImport){replaceData(pendingImport);toast('Backup restored')}},
   undo:()=>{const fn=undo;closeToast();if(fn)fn()},
@@ -438,7 +578,7 @@ document.addEventListener('click',e=>{
   if(d.change){const k=d.key;setCount(k,tally(k)+Number(d.change))}
   if(d.finish){
     const k=d.finish,n=tally(k),now=n===goals[k]?floorFor(k):goals[k];
-    setCount(k,now);toast(now?'Goal completed':'Goal reopened',()=>setCount(k,n));
+    setCount(k,now);toast(now===goals[k]?'Goal completed':'Goal reopened',()=>setCount(k,n));
   }
 });
 document.addEventListener('input',e=>{
@@ -456,6 +596,8 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
   const el=e.target,d=el.dataset;
+  if(el.id==='guide-sort'){guideMode=el.value;renderRoadmap()}
+  if(el.id==='chapter-select'){chapterChoice=Number(el.value);renderRoadmap()}
   if(el.id==='spoiler')syncSpoilers(el.checked);
   if(el.id==='remaining'){remainingOnly=el.checked;renderChecklist()}
   if(d.count){
@@ -517,6 +659,7 @@ $('#reference').remove();
 $('#views').hidden=false;
 document.documentElement.classList.add('interactive');
 if(!saved)toast('Session only · export a backup before closing');
+sync.run();
 
 const up=document.createElement('button');
 up.id='up';up.className='outline square';up.innerHTML=icon('arrow');

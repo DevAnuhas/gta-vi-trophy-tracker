@@ -7,14 +7,14 @@ export const shareImage = home + 'assets/gta-vi-platinum.jpg';
 export const stages = [
   ['Play through the story', t => t.category === 'Story', 'Follow the main missions through five chapters. Scan new vehicles and study animals along the way. Keep a manual save at each chapter break.', 'Story trophies', 'story'],
   ['Work toward 100%', t => t.id === 13, 'Check the 35 goals in Progress → Stats after the credits. Several targets go beyond the individual trophies, including 300 stunts, 30 race wins and 70 challenges.', '100% checklist', 'checklist'],
-  ['Finish the side objectives', t => t.id !== 0 && t.id !== 13 && t.category !== 'Story', 'Return to free roam for side missions, discoveries and one-off challenges. Sort the remaining list by most common for a few quick wins.', 'Remaining trophies', 'cleanup']
+  ['Finish the side objectives', t => t.id !== 0 && t.id !== 13 && t.category !== 'Story', 'Return to free roam for side missions, discoveries and one-off challenges. Your remaining list starts with the easiest available objectives.', 'Remaining trophies', 'cleanup']
 ];
 export const pages = {
   trophies: {
     path: '', label: 'Trophies', icon: 'cup',
     title: 'GTA VI Trophy Tracker – All 55 PS5 Trophies & Platinum',
     heading: 'Road to <span>Platinum</span>',
-    description: 'Track all 55 GTA VI trophies on PS5. Check off unlocks, save notes, hide spoilers and see exactly which trophies you still need for platinum.',
+    description: 'Track all 55 GTA VI trophies on PS5. Sync a public PSN ID via PSRay, hide spoilers and choose the easiest remaining trophies for platinum.',
     section: 'How to unlock the GTA VI platinum trophy',
     paragraphs: [
       'To earn “Vice Got a Price!” in Grand Theft Auto VI, unlock all 54 other PS5 trophies. That includes 46 bronze, six silver and two gold. You can earn them all in single-player.',
@@ -35,15 +35,15 @@ export const pages = {
     ]
   },
   roadmap: {
-    path: 'platinum-roadmap/', label: 'Roadmap', icon: 'map',
-    title: 'GTA VI Platinum Roadmap – PS5 Story, 100% and Cleanup',
-    heading: '<span>Platinum</span> Roadmap',
-    description: 'Plan your GTA VI platinum run on PS5. Follow the story, work through the 100% checklist and bookmark remaining side missions and challenges for later.',
+    path: 'platinum-roadmap/', label: 'My guide', icon: 'map',
+    title: 'GTA VI Platinum Guide – Easiest Remaining PS5 Trophies',
+    heading: '<span>Platinum</span> Guide',
+    description: 'Find your easiest remaining GTA VI trophies on PS5. Get a personal platinum roadmap based on story progress, estimated difficulty and unfinished counters.',
     section: 'Planning a GTA 6 platinum run',
     paragraphs: [
       'Your two gold trophies cover the final story mission and 100% completion. Start scanning vehicles and studying animals during the story so you have fewer discoveries left after the credits.',
       'When you reach free roam, check your totals for card sets, races and challenges. For example, winning 20 different races earns a bronze trophy. Ten more unique wins meet the 100% race target.',
-      'Getting 100% still leaves some separate trophy objectives. Review Locked and bookmark the ones you want to try next. Your saved list appears above.'
+      'My guide ranks the trophies you still need. Choose Easiest first for shorter, simpler objectives or Closest first to finish trophies already in progress. Adjust Story progress if the automatic chapter estimate is behind your save.'
     ]
   }
 };
@@ -85,6 +85,6 @@ export function reading(name) {
   const page = pages[name];
   return '<h2>' + page.section + '</h2>' +
     page.paragraphs.map(text => '<p>' + text + '</p>').join('') +
-    '<p>Progress is stored in this browser. This unofficial tracker has no PSN connection. Use Settings to export or import a backup.</p>' +
+    '<p>Check off trophies manually or use <strong>Sync PSN</strong> to look up a public online ID via <a href="https://psray.net/docs/api?lang=en">PSRay</a>. Its data can lag behind PS5. Your progress stays in this browser. Use Settings to export or import a backup.</p>' +
     '<p class="sources">References · <a href="' + links.list + '">Exophase trophy list</a> · <a href="' + links.guide + '">PowerPyx roadmap</a> · <a href="' + links.checklist + '">GTABase checklist</a></p>';
 }

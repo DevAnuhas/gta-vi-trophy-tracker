@@ -33,6 +33,9 @@
 <link rel="modulepreload" href="{{assets}}trophies.js">
 <link rel="modulepreload" href="{{assets}}site.js">
 <link rel="modulepreload" href="{{assets}}icons.js">
+<link rel="modulepreload" href="{{assets}}guide.js">
+<link rel="modulepreload" href="{{assets}}sync.js">
+<link rel="modulepreload" href="{{assets}}psray.js">
 <script type="application/ld+json" id="structured">{{schema}}</script>
 <script type="module" src="{{assets}}app.js"></script>
 </head>
@@ -45,6 +48,7 @@
         {{navigation}}
       </nav>
       <div class="utilities">
+        <button class="sync-button" id="sync" data-action="sync" aria-label="Sync PSN trophies">Sync PSN</button>
         <button class="saved" data-action="settings" id="saved" title="Local storage and backups"></button>
         <span class="divider"></span>
         <button class="iconbutton settings" data-action="settings" title="Settings and backups" aria-label="Settings and backups"><i data-icon="gear"></i></button>
@@ -70,6 +74,7 @@
     </section>
     <div id="views" hidden>
       <section id="trophies" aria-label="Trophy list">
+        <div id="next-up"></div>
         <div class="controls">
           <div id="status" class="tabs" role="group" aria-label="Trophy status"></div>
           <div class="tools">
